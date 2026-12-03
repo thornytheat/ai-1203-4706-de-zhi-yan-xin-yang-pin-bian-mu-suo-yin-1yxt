@@ -62,6 +62,20 @@ def build_parser() -> argparse.ArgumentParser:
     revert_cmd = sub.add_parser("revert", help="按勘误通知单执行撤回与世代原子回滚")
     revert_cmd.add_argument("--notice", required=True, help="勘误撤回通知 JSON 路径")
 
+    pickup_cmd = sub.add_parser("pickup", help="签发/回查/恢复领样回执（同一查样单幂等）")
+    pickup_cmd.add_argument("--action", choices=["issue", "recall", "resume"], default="issue", help="领样回执动作")
+    pickup_cmd.add_argument("--ticket-id", default="", help="查样单号（同一单据重试只回放既有回执）")
+    pickup_cmd.add_argument("--receipt-id", default="", help="回执号（回查/恢复时可用）")
+    pickup_cmd.add_argument("--request", default="", help="签发回执的 JSON 请求文件路径")
+    pickup_cmd.add_argument("--query", default="", help="岩性或矿物检索词")
+    pickup_cmd.add_argument("--borehole", default="", help="钻孔编号（如 ZK-204）")
+    pickup_cmd.add_argument("--top", type=float, default=None, help="半开区间顶深 top_m（含）")
+    pickup_cmd.add_argument("--bottom", type=float, default=None, help="半开区间底深 bottom_m（不含）")
+    pickup_cmd.add_argument("--mineral", action="append", default=[], help="必含矿物过滤（可多次传入）")
+    pickup_cmd.add_argument("--top-k", type=int, default=6, help="回执命中条数上限")
+    pickup_cmd.add_argument("--issued-by", default="", help="经办领样员")
+    pickup_cmd.add_argument("--note", default="", help="回执备注")
+
     lineage_cmd = sub.add_parser("lineage", help="查看谱系日志并核验原子快照完整性")
     lineage_cmd.add_argument("--limit", type=int, default=20, help="最多显示谱系条数")
     lineage_cmd.add_argument("--kind", default="", help="按事件类型过滤（PUBLISH/SEARCH/REVERT）")
@@ -179,6 +193,38 @@ def run_entrypoint(argv: Sequence[str] | None = None) -> int:
             target_epoch=int(doc["target_epoch"]),
         )
         output = orchestrator.revert_errata(cmd)
+        _emit_json(output)
+        return 0
+
+    if args.command == "pickup":
+        if args.action == "issue":
+            if args.request:
+                payload = json.loads(Path(args.request).read_text(encoding="utf-8"))
+                if not isinstance(payload, dict):
+                    raise SystemExit("PICKUP_REQUEST_FILE_MUST_BE_JSON_OBJECT")
+            else:
+                payload = {
+                    "ticket_id": args.ticket_id,
+                    "query": args.query,
+                    "borehole_id": args.borehole or None,
+                    "top_m": args.top,
+                    "bottom_m": args.bottom,
+                    "required_minerals": list(args.mineral or ()),
+                    "top_k": args.top_k,
+                    "issued_by": args.issued_by,
+                    "note": args.note,
+                }
+            output = orchestrator.issue_pickup_receipt(payload)
+        elif args.action == "recall":
+            output = orchestrator.recall_pickup_receipt(
+                ticket_id=args.ticket_id,
+                receipt_id=args.receipt_id,
+            )
+        else:
+            output = orchestrator.resume_pickup_receipt(
+                ticket_id=args.ticket_id,
+                receipt_id=args.receipt_id,
+            )
         _emit_json(output)
         return 0
 

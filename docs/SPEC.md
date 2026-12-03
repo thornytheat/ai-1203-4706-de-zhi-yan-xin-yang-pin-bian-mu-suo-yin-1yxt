@@ -73,5 +73,46 @@
 - `ingest`：清洗并入库 TSV 岩芯台账，输出清洗条数、隔离脏行、锁冲突与新世代信息。
 - `search`：按孔深半开区间与岩性词元执行检索重排。
 - `revert`：根据勘误通知 JSON 执行撤回回滚。
+- `pickup`：签发（`--action issue`）、回查（`--action recall`）、归档中断恢复（`--action resume`）领样回执。
 - `lineage`：查看谱系事件与快照完整性核验结果。
 - `demo`：一键执行基线入库、增量发布、脏数据隔离、勘误撤回回滚与谱系核验演示。
+
+## 5. 领样回执（M8）
+
+### 5.1 回执生命周期与幂等
+
+- 一张查样单（`ticket_id`）至多一张回执；`pickup_receipts.ticket_id` 有唯一约束。
+- 签发请求由检索条件（`query_text`/`borehole_id`/`top_m`/`bottom_m`/`required_minerals`/`top_k`）生成 `request_fingerprint`，与单据号共同派生确定性 `receipt_id`。
+- 超时后重试同一查样单：命中既有回执即回放（`replayed=true`），**不新增回执**、不重新检索、不改变冻结榜单。
+- 同一单据改写检索条件再提交：以 `TICKET_REQUEST_MISMATCH` 拒绝，须开新单据号。
+- 回执状态：`SIGNED` / `ARCHIVE_PENDING`（库内已冻结但快照未落盘）/ `RECOVERED`（经恢复核验）/ `BLOCKED_UNVERIFIED` / `REDO_REQUIRED`。
+
+### 5.2 冻结载荷
+
+签发时固化的载荷包含：检索条件、重排配置、`epoch_id`、`config_digest`、`revert_seq`、签发时间与经办人，以及每条命中的 `rank`、`sample_id`、`top_m`、`bottom_m`、岩性/矿物/批次、`overlap`、`confidence`、`state_at_issue`、`row_version_at_issue`，并登记签发时的谱系 `SEARCH` 事件号。载荷以 `payload_sha256` 绑定：数据库行内自摘要 + 归档目录 `pickup_{receipt_id}.json` 原子信封双写。
+
+### 5.3 回查（`recall`）
+
+- 回查**始终**按签发时冻结的孔深与命中顺序返回，不按当前生效世代重新检索；即便样品已撤回/改版，原榜条目与顺序保持不变。
+- 另行输出 `drift`：逐条对比冻结值与当前账本，标记 `STATE_RETRACTED_AFTER_ISSUE`、`CATALOG_REVISED_AFTER_ISSUE`（孔深/岩性/矿物/批次变化）、`MISSING_FROM_CATALOG`。
+- 处置码 `disposition`：`CONTINUE_PICKUP`（无漂移）/ `CONTINUE_WITH_EXCEPTIONS`（可继续原榜，但漂移样品须人工复核）/ `BLOCKED_UNVERIFIED`（证据未核实）/ `REDO_REQUIRED`（无法还原）。
+
+### 5.4 归档中断恢复（`resume`）
+
+按剩余证据判定，优先级如下：
+
+1. 数据库冻结载荷自摘要通过，且原子快照通过：交叉比对 `payload_sha256`，一致则原榜核实。
+2. 仅数据库自摘要通过：用谱系 `SEARCH` 事件复核孔深与命中顺序，通过则原榜核实并补写归档快照（`archive_rebuilt=true`）。
+3. 仅快照通过：复核谱系一致后，用快照重建数据库行（`db_row_restored=true`）。
+4. 有残留证据但摘要/信封/谱系不一致：`BLOCKED_UNVERIFIED`，`pickup_allowed=false`，不得按它领样。
+5. 数据库与归档均无可用证据：`REDO_REQUIRED`，须整单重查并重新签发；回执明确提示重查结果属新榜单，**不得当作原单结果领取**。
+
+`resume` 的响应包含 `disposition`、`disposition_label`、`pickup_allowed`、`evidence`（逐项证据码与结论）与 `drift`，即回执所需的「处置与依据」。
+
+### 5.5 HTTP 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/api/pickup/issue` | 签发领样回执；同一单据重试幂等回放 |
+| `POST` | `/api/pickup/recall` | 回查：冻结孔深与命中顺序 + 勘误/改版漂移 |
+| `POST` | `/api/pickup/resume` | 归档中断恢复：处置、依据与是否允许领样 |

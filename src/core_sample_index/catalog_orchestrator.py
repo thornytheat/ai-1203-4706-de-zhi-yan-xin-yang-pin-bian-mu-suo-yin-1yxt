@@ -24,6 +24,7 @@ from core_sample_index.mineral_rerank_eval import (
     MineralRerankEvaluator,
     evaluate_ranking_batch,
 )
+from core_sample_index.pickup_receipt.manager import PickupReceiptManager
 
 
 def load_json_config(path: str | Path, fallback: dict[str, Any]) -> dict[str, Any]:
@@ -247,6 +248,22 @@ class CoreCatalogOrchestrator:
             "lineage_event_id": event_entry.event_id,
             "snapshot_file": event_entry.snapshot_file,
         }
+
+    def pickup_receipts(self) -> "PickupReceiptManager":
+        """返回领样回执管理器（签发/回查/归档中断恢复）。"""
+        return PickupReceiptManager(self)
+
+    def issue_pickup_receipt(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """按查样单签发可回查的领样回执；同一单据重试只回放既有回执。"""
+        return self.pickup_receipts().issue(payload).as_dict()
+
+    def recall_pickup_receipt(self, ticket_id: str = "", receipt_id: str = "") -> dict[str, Any]:
+        """回查领样回执：返回签发时冻结的孔深与命中顺序，并列出事后勘误/改版漂移。"""
+        return self.pickup_receipts().recall(ticket_id=ticket_id, receipt_id=receipt_id).as_dict()
+
+    def resume_pickup_receipt(self, ticket_id: str = "", receipt_id: str = "") -> dict[str, Any]:
+        """归档中断后按剩余证据判断能否继续领样，并给出处置与依据。"""
+        return self.pickup_receipts().resume(ticket_id=ticket_id, receipt_id=receipt_id).as_dict()
 
     def inspect_depth_coverage(
         self,

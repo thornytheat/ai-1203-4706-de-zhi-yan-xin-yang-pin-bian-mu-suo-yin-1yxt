@@ -20,6 +20,9 @@ ROUTE_CATALOG: list[dict[str, str]] = [
     {"method": "POST", "path": "/api/ingest", "summary": "清洗岩芯批次记录、乐观锁落库并发布新世代"},
     {"method": "POST", "path": "/api/search", "summary": "执行半开孔深区间与岩性检索重排并记谱系"},
     {"method": "POST", "path": "/api/revert", "summary": "执行勘误撤回与世代原子回滚并签发新世代"},
+    {"method": "POST", "path": "/api/pickup/issue", "summary": "按查样单签发可回查的领样回执（同一单据重试幂等）"},
+    {"method": "POST", "path": "/api/pickup/recall", "summary": "回查领样回执：冻结孔深与命中顺序及事后勘误漂移"},
+    {"method": "POST", "path": "/api/pickup/resume", "summary": "归档中断后按剩余证据判定能否继续领样"},
 ]
 
 
@@ -165,6 +168,27 @@ class CoreIndexRequestHandler(BaseHTTPRequestHandler):
                     target_epoch=int(body.get("target_epoch", 1)),
                 )
                 result = orch.revert_errata(cmd)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/pickup/issue":
+                result = orch.issue_pickup_receipt(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/pickup/recall":
+                result = orch.recall_pickup_receipt(
+                    ticket_id=str(body.get("ticket_id") or ""),
+                    receipt_id=str(body.get("receipt_id") or ""),
+                )
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/pickup/resume":
+                result = orch.resume_pickup_receipt(
+                    ticket_id=str(body.get("ticket_id") or ""),
+                    receipt_id=str(body.get("receipt_id") or ""),
+                )
                 self._send_json(HTTPStatus.OK, result)
                 return
 

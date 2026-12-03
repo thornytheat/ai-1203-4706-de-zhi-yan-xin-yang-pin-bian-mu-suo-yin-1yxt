@@ -15,6 +15,7 @@
 | M5 | 孔深区间检索 (`depth_interval_search`) | 半开孔深区间 `[top_m, bottom_m)` 交集与覆盖守恒、掩码隔离批不变 BM25 召回、空命中与空世代安全返回 | `src/core_sample_index/depth_interval_search/__init__.py`, `src/core_sample_index/depth_interval_search/contracts.py`, `src/core_sample_index/depth_interval_search/service.py` | `tests/test_depth_interval_search.py` |
 | M6 | 矿物重排与评估 (`mineral_rerank_eval`) | 极值平移 LogSumExp/Softmax 数值稳定重排、掩码隔离批不变归一化、空正样本与无命中多指标安全评估 | `src/core_sample_index/mineral_rerank_eval/__init__.py`, `src/core_sample_index/mineral_rerank_eval/contracts.py`, `src/core_sample_index/mineral_rerank_eval/service.py` | `tests/test_mineral_rerank_eval.py` |
 | M7 | 谱系审计快照 (`archive_lineage_log`) | 绑定生效世代与配置摘要的谱系账本落库、`fsync + os.replace` 原子 JSON 快照写入与 SHA-256 篡改校验 | `src/core_sample_index/archive_lineage_log/__init__.py`, `src/core_sample_index/archive_lineage_log/contracts.py`, `src/core_sample_index/archive_lineage_log/service.py` | `tests/test_archive_lineage_log.py` |
+| M8 | 领样回执 (`pickup_receipt`) | 同一查样单幂等签发（`ticket_id` 唯一 + 检索条件指纹），签发时冻结孔深与命中顺序，勘误/改版后回查仍按原榜返回并列出漂移，归档中断按数据库冻结载荷、原子快照与谱系检索事件三路证据判定继续/阻断/重查 | `src/core_sample_index/pickup_receipt/__init__.py`, `src/core_sample_index/pickup_receipt/contracts.py`, `src/core_sample_index/pickup_receipt/service.py`, `src/core_sample_index/pickup_receipt/manager.py` | `tests/test_pickup_receipt.py` |
 
 ## 模块依赖 DAG
 
@@ -25,6 +26,7 @@
 - `M5 depth_interval_search` → `M1`, `M3`
 - `M6 mineral_rerank_eval` → `M5`
 - `M7 archive_lineage_log` → `M4`, `M6`
+- `M8 pickup_receipt` → `M1`, `M5`, `M6`, `M7`（经编排层 `CoreCatalogOrchestrator` 调用检索与谱系）
 
 ## 深度陷阱登记
 
@@ -38,3 +40,5 @@
 | TRAP-45 | 地质编录含全角字母、化学式下标、组合附加符与 Emoji 时，NFKC 规范化后词元切片回原文偏移错位 | 词元切分逐字符追踪原始字符串索引，保留 `surface_form == raw_text[offset_begin:offset_end]` 精确跨度映射 | `src/core_sample_index/borehole_record_clean/service.py:118` | `tests/test_borehole_record_clean.py::TestBoreholeRecordClean::test_trap45_mixed_cjk_emoji_combining_offset_alignment` |
 | TRAP-53 | 长短查询或变长候选动态 Padding 拼批时，补零位泄漏或跨查询统计导致 `batch=8` 与 `batch=1` 输出漂移 | 检索与重排批推理均显式构造 `valid_mask` 并严格锁定单条样本统计量，杜绝跨样本污染，单批误差 `<1e-6` | `src/core_sample_index/depth_interval_search/service.py:322` | `tests/test_depth_interval_search.py::TestDepthIntervalSearch::test_trap53_batch_invariance_single_vs_mixed_length_batch_eight`, `tests/test_mineral_rerank_eval.py::TestMineralRerankEval::test_trap53_rerank_batch_invariance_matches_single_queries` |
 | TRAP-54 | 修改切词开关、权重配置或发生勘误回滚后静默复用旧倒排缓存，或阶段构建依赖图引入环导致死循环 | 构建前执行三色 DFS 环检测 `check_pipeline_acyclic`，缓存键绑定 `epoch_id + config_digest`，配置变动与回滚均主动淘汰旧缓存 | `src/core_sample_index/incremental_postings/service.py:26` | `tests/test_incremental_postings.py::TestIncrementalPostings::test_trap54_config_digest_change_invalidates_stale_cache`, `tests/test_incremental_postings.py::TestIncrementalPostings::test_trap54_dag_cycle_detection_rejects_cyclic_graph` |
+| TRAP-61 | 领样回执按当前世代重检、按单据号不加锁重复签发，或超时重试写第二张回执；已签回执遇勘误/改版后回查拿到新孔深与新顺序 | 回执以 `ticket_id` 唯一约束 + 检索条件指纹幂等落库；签发时把孔深、命中顺序、当时状态与 `row_version` 冻结进载荷并写原子快照；回查只读冻结载荷，另列漂移清单 | `src/core_sample_index/pickup_receipt/service.py:1`, `src/core_sample_index/pickup_receipt/manager.py:176` | `tests/test_pickup_receipt.py::TestPickupReceipt::test_retry_same_ticket_does_not_create_second_receipt`, `tests/test_pickup_receipt.py::TestPickupReceipt::test_recall_after_errata_returns_frozen_depth_and_order`, `tests/test_pickup_receipt.py::TestPickupReceipt::test_catalog_correction_after_signature_keeps_original_depth` |
+| TRAP-62 | 归档中断（快照未落盘/落盘截断）后直接按库内残缺记录或重新检索领样，把改版后的岩芯当成原单结果 | 恢复走三路证据：数据库冻结载荷自摘要、原子快照信封摘要、签发时谱系 `SEARCH` 事件的孔深与命中顺序；能核实则补写归档继续，无法核实则阻断，全无证据才判整单重查并显式禁止按新榜单领样 | `src/core_sample_index/pickup_receipt/manager.py:212` | `tests/test_pickup_receipt.py::TestPickupReceipt::test_archive_interruption_resumes_from_db_frozen_payload`, `tests/test_pickup_receipt.py::TestPickupReceipt::test_resume_restores_db_row_from_snapshot`, `tests/test_pickup_receipt.py::TestPickupReceipt::test_no_evidence_anywhere_requires_redo_and_blocks_pickup` |

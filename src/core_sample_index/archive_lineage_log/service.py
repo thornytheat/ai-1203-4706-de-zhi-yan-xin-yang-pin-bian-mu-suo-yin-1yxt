@@ -192,6 +192,30 @@ class ArchiveLineageService:
             payload=details,
         )
 
+    def record_audit_event(
+        self,
+        event_kind: str,
+        epoch_id: int,
+        revert_seq: int,
+        config_digest: str,
+        query_summary: str,
+        payload: dict[str, Any],
+        hit_count: int = 0,
+    ) -> LineageEventEntry:
+        """记录通用审计事件（如领样回执签发/回查/恢复），落库并原子写快照。"""
+        kind = event_kind.strip().upper()
+        if not kind:
+            raise ValueError("LINEAGE_EVENT_KIND_REQUIRED")
+        return self._persist_event(
+            event_kind=kind,
+            epoch_id=int(epoch_id),
+            revert_seq=int(revert_seq),
+            config_digest=str(config_digest),
+            query_summary=query_summary,
+            hit_count=int(hit_count),
+            payload=payload,
+        )
+
     def _row_to_entry(self, row: dict[str, Any]) -> LineageEventEntry:
         stored = json.loads(str(row["payload_json"]))
         if isinstance(stored, dict) and "payload_sha256" in stored and "body" in stored:

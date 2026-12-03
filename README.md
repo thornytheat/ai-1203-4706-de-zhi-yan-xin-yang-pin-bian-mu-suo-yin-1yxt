@@ -13,6 +13,7 @@
 - **半开孔深区间检索与批不变打分**：严格遵循 `[top_m, bottom_m)` 左闭右开语义，相邻区间不重不漏；批查询通过显式有效掩码隔离 Padding 位，保持单条与混长拼批输出完全一致。
 - **数值稳定岩性重排与空正样本安全评估**：采用极值平移 LogSumExp/Softmax 避免极端 Logits 溢出；批评估对无正样本和无命中查询显式返回约定状态码，避免除零崩溃。
 - **谱系账本与原子 JSON 快照**：每次世代发布、检索重排与勘误回滚均写入 SQLite 谱系表并同步通过临时文件 `fsync + os.replace` 落盘原子快照，支持 SHA-256 完整性核验。
+- **领样回执与归档中断恢复**：按查样单幂等签发可回查回执（`ticket_id` 唯一 + 检索条件指纹），签发时冻结孔深与命中顺序；勘误/改版后回查仍按原榜返回并列出漂移；归档中断时按数据库冻结载荷、原子快照与谱系检索事件三路证据判定继续、阻断或整单重查。
 
 ## 目录结构
 
@@ -33,6 +34,7 @@ src/core_sample_index/
   depth_interval_search/           # M5 半开孔深区间检索与批不变打分
   mineral_rerank_eval/             # M6 数值稳定重排与多指标安全评估
   archive_lineage_log/             # M7 谱系账本与原子 JSON 快照
+  pickup_receipt/                  # M8 领样回执：幂等签发、冻结原榜、回查与归档中断恢复
   core_repository.py               # SQLite WAL 连接管理与原子 JSON 落盘
   catalog_orchestrator.py          # 全链路业务编排层
   http_service.py                  # 纯标准库 ThreadingHTTPServer 诊断 API
@@ -75,6 +77,16 @@ PYTHONPATH=src python3 -m core_sample_index revert --notice sample_data/errata_r
 
 # 核验谱系账本与磁盘快照完整性
 PYTHONPATH=src python3 -m core_sample_index lineage --limit 10
+
+# 签发领样回执（同一查样单重试只回放既有回执）
+PYTHONPATH=src python3 -m core_sample_index pickup --action issue --ticket-id PT-2026-0001 \
+  --query "黄铜矿 斑铜矿 石英脉" --borehole ZK-204 --top 120 --bottom 590
+
+# 回查：仍按签发时冻结的孔深与命中顺序返回，另列事后勘误/改版漂移
+PYTHONPATH=src python3 -m core_sample_index pickup --action recall --ticket-id PT-2026-0001
+
+# 归档中断后按剩余证据判定能否继续领样（处置 + 依据）
+PYTHONPATH=src python3 -m core_sample_index pickup --action resume --ticket-id PT-2026-0001
 ```
 
 ### 4. 启动 HTTP 诊断服务与容器部署
